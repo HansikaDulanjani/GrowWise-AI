@@ -6,3 +6,4 @@ scikit-learn
 bcrypt
 Pillow
 reportlab
+python-dotenv
