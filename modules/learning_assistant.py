@@ -1,17 +1,22 @@
 """GrowWise AI learning coach integration and assessment persistence."""
 import os
 import requests
+import streamlit as st
 from dotenv import load_dotenv
 from database.db import get_connection
 
 load_dotenv()
 def _read_api_config():
-    # Read at call time so edits to .env are picked up after a Streamlit rerun.
+    # Local development uses .env; Streamlit Cloud uses app Secrets.
     load_dotenv(override=True)
-    return (
-        os.getenv("GROWWISE_AI_API_URL", "").strip().rstrip("/"),
-        os.getenv("GROWWISE_AI_API_KEY", "").strip(),
-    )
+    api_url = os.getenv("GROWWISE_AI_API_URL", "").strip()
+    api_key = os.getenv("GROWWISE_AI_API_KEY", "").strip()
+    try:
+        api_url = api_url or str(st.secrets.get("GROWWISE_AI_API_URL", "")).strip()
+        api_key = api_key or str(st.secrets.get("GROWWISE_AI_API_KEY", "")).strip()
+    except Exception:
+        pass
+    return api_url.rstrip("/"), api_key
 
 
 def prepare_employee_context(data):
@@ -63,7 +68,7 @@ MODE_INSTRUCTIONS = {
 def generate_learning_response(question, employee_data, history=None, mode="coach"):
     api_url, api_key = _read_api_config()
     if not api_url or not api_key:
-        return "The AI service configuration is missing. Please check GROWWISE_AI_API_URL and GROWWISE_AI_API_KEY in your .env file."
+        return "The AI service is not configured yet. Add GROWWISE_AI_API_URL and GROWWISE_AI_API_KEY to Streamlit Cloud Secrets (or your local .env file)."
     context = prepare_employee_context(employee_data)
     instruction = MODE_INSTRUCTIONS.get(mode, MODE_INSTRUCTIONS["coach"])
     prompt = f"{instruction}\n\nEmployee request: {question}"
@@ -109,11 +114,11 @@ def save_assessment_result(user_id, skill_name, score):
             "SELECT skill_id FROM skills WHERE LOWER(skill_name) = LOWER(?)", (skill_name,)
         ).fetchone()
         if not skill:
-            connection.execute(
-                "INSERT INTO skills (skill_name, skill_category) VALUES (?, ?)",
+            inserted_skill = connection.execute(
+                "INSERT INTO skills (skill_name, skill_category) VALUES (?, ?) RETURNING skill_id",
                 (skill_name, "Technical")
-            )
-            skill_id = connection.execute("SELECT last_insert_rowid()").fetchone()[0]
+            ).fetchone()
+            skill_id = inserted_skill["skill_id"]
         else:
             skill_id = skill["skill_id"]
         assessment_name = f"GrowWise AI {skill_name} Skill Assessment"
@@ -124,11 +129,11 @@ def save_assessment_result(user_id, skill_name, score):
         if assessment:
             assessment_id = assessment["assessment_id"]
         else:
-            connection.execute(
-                "INSERT INTO assessments (assessment_name, skill_id, description) VALUES (?, ?, ?)",
+            inserted_assessment = connection.execute(
+                "INSERT INTO assessments (assessment_name, skill_id, description) VALUES (?, ?, ?) RETURNING assessment_id",
                 (assessment_name, skill_id, "AI Learning Assistant multiple-choice skill check"),
-            )
-            assessment_id = connection.execute("SELECT last_insert_rowid()").fetchone()[0]
+            ).fetchone()
+            assessment_id = inserted_assessment["assessment_id"]
         connection.execute(
             "INSERT INTO assessment_results (user_id, assessment_id, score) VALUES (?, ?, ?)",
             (user_id, assessment_id, float(score)),

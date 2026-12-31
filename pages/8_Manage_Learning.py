@@ -119,9 +119,9 @@ def create_program(name, description, course_ids, created_by):
     try:
         cursor = connection.execute("""
             INSERT INTO learning_programs (program_name, description, created_by)
-            VALUES (?, ?, ?)
+            VALUES (?, ?, ?) RETURNING program_id
         """, (name.strip(), description.strip(), created_by))
-        program_id = cursor.lastrowid
+        program_id = cursor.fetchone()["program_id"]
         for course_id in course_ids:
             connection.execute("""
                 INSERT INTO program_courses (program_id, course_id)

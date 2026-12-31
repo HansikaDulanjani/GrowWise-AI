@@ -1,48 +1,49 @@
 import re
-import sqlite3
 import bcrypt
-from pathlib import Path
+import psycopg2
 import streamlit as st
+from database.db import get_connection
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-DB_PATH = BASE_DIR / "database" / "growwise.db"
+
+def _user_payload(row):
+    if row is None:
+        return None
+    return {
+        "user_id": row["user_id"],
+        "full_name": row["full_name"],
+        "email": row["email"],
+        "user_role": row["user_role"],
+        "department": row["department_name"],
+        "job_role": row["role_name"],
+    }
 
 
 def authenticate_user(email, password):
-    """Verify login credentials and return user information."""
-    connection = sqlite3.connect(DB_PATH)
-    connection.row_factory = sqlite3.Row
+    connection = get_connection()
     try:
         user = connection.execute(
-            """
-            SELECT u.user_id, u.full_name, u.email, u.password_hash,
-                   u.user_role, d.department_name, j.role_name
-            FROM users u
-            LEFT JOIN departments d ON u.department_id = d.department_id
-            LEFT JOIN job_roles j ON u.role_id = j.role_id
-            WHERE LOWER(u.email) = LOWER(?)
-            """,
-            (email.strip(),)
+            """SELECT u.user_id, u.full_name, u.email, u.password_hash,
+                      u.user_role, d.department_name, j.role_name
+               FROM users u
+               LEFT JOIN departments d ON u.department_id = d.department_id
+               LEFT JOIN job_roles j ON u.role_id = j.role_id
+               WHERE LOWER(u.email) = LOWER(?)""",
+            (email.strip(),),
         ).fetchone()
         if user is None:
             return None
-        if not bcrypt.checkpw(password.encode("utf-8"), user["password_hash"].encode("utf-8")):
+        stored_hash = user["password_hash"]
+        if isinstance(stored_hash, str):
+            stored_hash = stored_hash.encode("utf-8")
+        if not bcrypt.checkpw(password.encode("utf-8"), stored_hash):
             return None
-        return {
-            "user_id": user["user_id"],
-            "full_name": user["full_name"],
-            "email": user["email"],
-            "user_role": user["user_role"],
-            "department": user["department_name"],
-            "job_role": user["role_name"]
-        }
+        return _user_payload(user)
     finally:
         connection.close()
 
 
 def get_registration_options():
-    """Return available departments and employee job roles."""
-    connection = sqlite3.connect(DB_PATH)
+    connection = get_connection()
     try:
         departments = connection.execute(
             "SELECT department_id, department_name FROM departments ORDER BY department_name"
@@ -57,10 +58,9 @@ def get_registration_options():
 
 
 def register_user(full_name, email, password, department_id, role_id):
-    """Create a self-registered employee account. Public signup cannot create HR users."""
+    """Public signup always creates an employee, never an HR/admin account."""
     full_name = full_name.strip()
     email = email.strip().lower()
-
     if len(full_name) < 2:
         raise ValueError("Please enter your full name.")
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
@@ -69,22 +69,16 @@ def register_user(full_name, email, password, department_id, role_id):
         raise ValueError("Your password must contain at least 8 characters.")
 
     password_hash = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
-    connection = sqlite3.connect(DB_PATH)
-    connection.row_factory = sqlite3.Row
+    connection = get_connection()
     try:
-        existing = connection.execute(
-            "SELECT user_id FROM users WHERE LOWER(email) = LOWER(?)", (email,)
-        ).fetchone()
-        if existing:
-            raise ValueError("An account with this email already exists. Please sign in instead.")
-
-        cursor = connection.execute(
+        row = connection.execute(
             """INSERT INTO users
                (full_name, email, password_hash, user_role, department_id, role_id)
-               VALUES (?, ?, ?, 'employee', ?, ?)""",
-            (full_name, email, password_hash, department_id, role_id)
-        )
-        user_id = cursor.lastrowid
+               VALUES (?, ?, ?, 'employee', ?, ?)
+               RETURNING user_id, full_name, email, user_role, department_id, role_id""",
+            (full_name, email, password_hash, department_id, role_id),
+        ).fetchone()
+        connection.commit()
         user = connection.execute(
             """SELECT u.user_id, u.full_name, u.email, u.user_role,
                       d.department_name, j.role_name
@@ -92,38 +86,27 @@ def register_user(full_name, email, password, department_id, role_id):
                LEFT JOIN departments d ON u.department_id = d.department_id
                LEFT JOIN job_roles j ON u.role_id = j.role_id
                WHERE u.user_id = ?""",
-            (user_id,)
+            (row["user_id"],),
         ).fetchone()
-        connection.commit()
-        return {
-            "user_id": user["user_id"],
-            "full_name": user["full_name"],
-            "email": user["email"],
-            "user_role": "employee",
-            "department": user["department_name"],
-            "job_role": user["role_name"]
-        }
-    except sqlite3.IntegrityError:
+        return _user_payload(user)
+    except psycopg2.errors.UniqueViolation:
         connection.rollback()
-        raise ValueError("This email is already registered. Please sign in instead.")
+        raise ValueError("An account with this email already exists. Please sign in instead.")
     finally:
         connection.close()
 
 
 def login_user(user):
-    """Store authenticated user information in session."""
     st.session_state["authenticated"] = True
     st.session_state["user"] = user
 
 
 def logout_user():
-    """Clear the current authenticated session."""
     st.session_state.pop("user", None)
     st.session_state["authenticated"] = False
 
 
 def require_auth(allowed_roles=None):
-    """Protect pages from unauthorized access."""
     if not st.session_state.get("authenticated", False):
         st.warning("Please log in to access this page.")
         st.stop()

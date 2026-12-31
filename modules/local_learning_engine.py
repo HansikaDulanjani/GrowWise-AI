@@ -257,10 +257,10 @@ def save_assessment_result(user_id, skill_name, score_percent):
                 (skill_name,)
             ).fetchone()
             cur = conn.execute(
-                "INSERT INTO assessments (assessment_name, skill_id, description) VALUES (?, ?, ?)",
+                "INSERT INTO assessments (assessment_name, skill_id, description) VALUES (?, ?, ?) RETURNING assessment_id",
                 (f"{skill_name} Skills Check", skill["skill_id"] if skill else None, "GrowWise local knowledge check")
             )
-            assessment_id = cur.lastrowid
+            assessment_id = cur.fetchone()["assessment_id"]
         conn.execute(
             "INSERT INTO assessment_results (user_id, assessment_id, score) VALUES (?, ?, ?)",
             (user_id, assessment_id, float(score_percent))

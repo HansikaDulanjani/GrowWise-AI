@@ -1,51 +1,79 @@
-import sqlite3
-from pathlib import Path
 
-# Project directory
-BASE_DIR = Path(__file__).resolve().parent.parent
+"""PostgreSQL connection layer for Supabase-hosted GrowWise AI."""
 
-# Database location
-DATABASE_PATH = BASE_DIR / "database" / "growwise.db"
+import os
+from dotenv import load_dotenv
+import streamlit as st
+import psycopg2
+from psycopg2.extras import DictCursor
 
-# SQL schema location
-SCHEMA_PATH = BASE_DIR / "database" / "schema.sql"
+# Load local .env settings. Streamlit Cloud can use st.secrets.
+load_dotenv(override=True)
+
+
+def _database_url():
+    value = os.getenv("DATABASE_URL", "").strip()
+
+    if not value:
+        try:
+            value = str(st.secrets.get("DATABASE_URL", "")).strip()
+        except Exception:
+            value = ""
+
+    if not value:
+        raise RuntimeError(
+            "DATABASE_URL is not configured. Add your Supabase PostgreSQL "
+            "connection string to Streamlit Cloud Secrets or your local .env file."
+        )
+
+    return value
+
+
+class Connection:
+    """Compatibility wrapper preserving the project's execute/fetch API."""
+
+    def __init__(self, raw):
+        self.raw = raw
+
+    def execute(self, query, params=None):
+        cursor = self.raw.cursor()
+        cursor.execute(query.replace("?", "%s"), params or ())
+        return cursor
+
+    def commit(self):
+        self.raw.commit()
+
+    def rollback(self):
+        self.raw.rollback()
+
+    def close(self):
+        self.raw.close()
 
 
 def get_connection():
-    """Create and return a database connection."""
+    """Open a TLS PostgreSQL connection using the Supabase connection string."""
 
-    connection = sqlite3.connect(DATABASE_PATH)
-    connection.row_factory = sqlite3.Row
+    url = _database_url()
 
-    # Enable foreign key constraints
-    connection.execute("PRAGMA foreign_keys = ON")
+    if "sslmode=" not in url:
+        separator = "&" if "?" in url else "?"
+        url = f"{url}{separator}sslmode=require"
 
-    return connection
+    raw = psycopg2.connect(
+        url,
+        cursor_factory=DictCursor,
+        connect_timeout=15
+    )
+
+    return Connection(raw)
 
 
 def initialize_database():
-    """Create database tables using schema.sql."""
-
-    DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    """Validate connectivity; schema is installed separately in Supabase."""
 
     connection = get_connection()
 
     try:
-        with open(SCHEMA_PATH, "r", encoding="utf-8") as file:
-            schema = file.read()
-
-        connection.executescript(schema)
-        connection.commit()
-
-        print("GrowWise AI database initialized successfully!")
-
-    except Exception as error:
-        print(f"Database initialization failed: {error}")
-        raise
-
+        connection.execute("SELECT 1").fetchone()
     finally:
         connection.close()
-
-
-if __name__ == "__main__":
-    initialize_database()

@@ -60,11 +60,10 @@ def get_employee_skill_gaps(user_id, role_id):
                 s.skill_category,
                 COALESCE(es.proficiency_level, 0) AS current_level,
                 rrs.required_level,
-                MAX(
-                    rrs.required_level -
-                    COALESCE(es.proficiency_level, 0),
-                    0
-                ) AS skill_gap
+                
+            GREATEST(0, rrs.required_level - COALESCE(es.proficiency_level, 0))
+            
+            AS skill_gap
             FROM role_required_skills rrs
 
             INNER JOIN skills s
